@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-navy: #102B35;
+  --color-navy-light: #193E4C;
+  --color-teal: #0D9488;
+  --color-teal-dark: #0F766E;
+  --color-aqua: #CCFBF1;
+  --color-aqua-soft: #E6FBF6;
+  --color-canvas: #F5F9F8;
+  --color-slate-muted: #475569;
+  --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+}
+
+:root {
+  --background: #F5F9F8;
+  --foreground: #102B35;
+}
+
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Clear accessible keyboard focus indicator */
+:focus-visible {
+  outline: 2px solid #0D9488;
+  outline-offset: 2px;
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-fade-up {
+    animation: none !important;
+  }
+}
+
+/* Leaflet map z-index containment inside dashboard cards */
+.leaflet-container {
+  z-index: 1;
+  font-family: var(--font-sans);
+  border-radius: 0.75rem;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* Subtle scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #EDF4F2;
+}
+::-webkit-scrollbar-thumb {
+  background: #B8CECA;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94B2AC;
+}
+
+/* Minimal tasteful entrance animation */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeSlideUp 0.25s ease-out both;
+}
