@@ -12,6 +12,7 @@ const NAV_LINKS = [
   { href: "/#how-it-works", label: "How It Works", match: null },
   { href: "/#explore-map", label: "Map", match: null },
   { href: "/#solutions", label: "Solutions", match: null },
+  { href: "/gis", label: "Village GIS", match: "/gis" },
   { href: "/dashboard", label: "Dashboard", match: "/dashboard" },
   { href: "/awareness", label: "Awareness", match: "/awareness" },
   { href: "/about", label: "About", match: "/about" },

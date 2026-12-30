@@ -16,6 +16,7 @@ import {
   X,
   Home,
   CheckCircle2,
+  Map,
 } from "lucide-react";
 import { RainWiseLogo } from "./Logo";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,7 @@ import { cn } from "@/lib/utils";
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/calculator", label: "Calculator", icon: Calculator },
+  { href: "/gis", label: "Village GIS Map", icon: Map },
   { href: "/rainfall", label: "Rainfall Analysis", icon: CloudRain },
   { href: "/feasibility", label: "Feasibility", icon: ClipboardCheck },
   { href: "/storage", label: "Storage Sizing", icon: Container },

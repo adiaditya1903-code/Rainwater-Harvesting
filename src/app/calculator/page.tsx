@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useForm, Controller } from "react-hook-form";
 import {
@@ -18,9 +18,11 @@ import {
   Clock,
   ArrowRight,
   SlidersHorizontal,
+  Building2,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import {
+  Badge,
   Button,
   Card,
   DataSourceBadge,
@@ -40,6 +42,19 @@ import {
 } from "recharts";
 import { INDIAN_LOCATIONS, RAINFALL_DATASETS } from "@/lib/rainfall/datasets";
 import { findNearestLocation, getDatasetsByCity } from "@/lib/rainfall/service";
+import {
+  CLASSIFICATION_SHORT,
+  KARNATAKA_DISTRICTS,
+  KARNATAKA_METADATA,
+  KARNATAKA_ULBS,
+  getKarnatakaDistrictByCode,
+  getKarnatakaUlbByCode,
+  recommendStorageSystem,
+  searchKarnatakaDistricts,
+  searchKarnatakaUlbs,
+  ulbToRainfallDataset,
+  type KarnatakaUlb,
+} from "@/lib/rainfall/karnataka";
 import { getDefaultRunoffCoefficient } from "@/lib/calculations/harvest";
 import { assessFeasibility } from "@/lib/calculations/feasibility";
 import { calculationInputSchema } from "@/lib/validation/schemas";
@@ -47,7 +62,7 @@ import { useRainWise } from "@/lib/context/RainWiseContext";
 import { useToast } from "@/components/ui/ToastProvider";
 import { downloadRainWisePdfReport } from "@/lib/pdf/report";
 import { MONTH_LABELS, formatLitres, formatNumber } from "@/lib/utils";
-import type { CalculationResult, MonthlyRainfallPoint, RoofType } from "@/types";
+import type { CalculationResult, MonthlyRainfallPoint, RainfallDataset, RoofType } from "@/types";
 
 interface FormValues {
   city: string;
@@ -65,8 +80,10 @@ interface FormValues {
   estimatedRainEventsPerYear: number;
 }
 
-const DEFAULT_CITY = INDIAN_LOCATIONS[0]; // Bengaluru
-const DEFAULT_DATASET = RAINFALL_DATASETS[0];
+const DEFAULT_ULB: KarnatakaUlb =
+  KARNATAKA_ULBS.find((u) => u.lgdCode === "305851") ?? // Bengaluru Central City Corporation(Gba)
+  KARNATAKA_ULBS[0];
+const DEFAULT_KA_DATASET = ulbToRainfallDataset(DEFAULT_ULB);
 
 const ROOF_OPTIONS: { value: RoofType; label: string; coeff: number }[] = [
   { value: "concrete", label: "RCC Concrete", coeff: 0.85 },
@@ -81,7 +98,21 @@ export default function CalculatorPage() {
   const { showToast } = useToast();
   const resultsRef = useRef<HTMLDivElement | null>(null);
 
+  // Region mode: Karnataka 330 ULBs (default) or Other Indian Cities
+  const [regionMode, setRegionMode] = useState<"karnataka" | "other">("karnataka");
+
+  // Karnataka searchable district & ULB state
+  const [districtQuery, setDistrictQuery] = useState("");
+  const [selectedDistrictCode, setSelectedDistrictCode] = useState<string>(
+    DEFAULT_ULB.districtCode
+  );
+  const [ulbQuery, setUlbQuery] = useState("");
+  const [selectedUlbCode, setSelectedUlbCode] = useState<string>(DEFAULT_ULB.lgdCode);
+
+  // Other cities search
   const [cityQuery, setCityQuery] = useState("");
+
+  // Map & UI toggles
   const [mapZoom, setMapZoom] = useState(11);
   const [pickedFromMap, setPickedFromMap] = useState(false);
   const [nearestInfo, setNearestInfo] = useState<{
@@ -89,13 +120,12 @@ export default function CalculatorPage() {
     state: string;
     distanceKm: number;
   } | null>(null);
-
   const [showCoeffAdvanced, setShowCoeffAdvanced] = useState(false);
   const [showFirstFlush, setShowFirstFlush] = useState(false);
   const [showHowCalculated, setShowHowCalculated] = useState(false);
 
   const [monthlyInputs, setMonthlyInputs] = useState<number[]>(
-    DEFAULT_DATASET.monthly.map((m) => m.rainfall_mm)
+    DEFAULT_KA_DATASET.monthly.map((m) => m.rainfall_mm)
   );
   const [result, setResult] = useState<CalculationResult | null>(activeCalculation);
   const [submitting, setSubmitting] = useState(false);
@@ -105,17 +135,16 @@ export default function CalculatorPage() {
 
   const { register, handleSubmit, control, watch, setValue } = useForm<FormValues>({
     defaultValues: {
-      city: activeCalculation?.input.city ?? DEFAULT_CITY.city,
-      state: activeCalculation?.input.state ?? DEFAULT_CITY.state,
-      latitude: activeCalculation?.input.latitude ?? DEFAULT_CITY.latitude,
-      longitude: activeCalculation?.input.longitude ?? DEFAULT_CITY.longitude,
+      city: DEFAULT_ULB.name,
+      state: "Karnataka",
+      latitude: DEFAULT_ULB.latitude,
+      longitude: DEFAULT_ULB.longitude,
       roofAreaM2: activeCalculation?.input.roofAreaM2 ?? 100,
       roofType: activeCalculation?.input.roofType ?? "concrete",
       runoffCoefficient: activeCalculation?.input.runoffCoefficient ?? 0.85,
-      rainfallInputMode: activeCalculation?.input.rainfallInputMode ?? "dataset",
-      datasetId: activeCalculation?.input.datasetId ?? DEFAULT_DATASET.id,
-      annualRainfallMm:
-        activeCalculation?.input.annualRainfallMm ?? DEFAULT_DATASET.annualRainfallMm,
+      rainfallInputMode: "dataset",
+      datasetId: DEFAULT_KA_DATASET.id,
+      annualRainfallMm: DEFAULT_KA_DATASET.annualRainfallMm,
       dailyWaterDemandLitres: activeCalculation?.input.dailyWaterDemandLitres ?? 500,
       firstFlushLossLitresPerRainEvent:
         activeCalculation?.input.firstFlushLossLitresPerRainEvent ?? 0,
@@ -132,7 +161,26 @@ export default function CalculatorPage() {
   const watchedMode = watch("rainfallInputMode");
   const watchedDatasetId = watch("datasetId");
 
-  const filteredLocations = useMemo(() => {
+  const filteredDistricts = useMemo(
+    () => searchKarnatakaDistricts(districtQuery),
+    [districtQuery]
+  );
+
+  const filteredUlbs = useMemo(
+    () =>
+      searchKarnatakaUlbs(
+        ulbQuery,
+        ulbQuery.trim() ? undefined : selectedDistrictCode
+      ),
+    [ulbQuery, selectedDistrictCode]
+  );
+
+  const selectedUlb = useMemo(
+    () => getKarnatakaUlbByCode(selectedUlbCode) ?? DEFAULT_ULB,
+    [selectedUlbCode]
+  );
+
+  const filteredOtherCities = useMemo(() => {
     const q = cityQuery.trim().toLowerCase();
     if (!q) return INDIAN_LOCATIONS;
     return INDIAN_LOCATIONS.filter(
@@ -140,30 +188,62 @@ export default function CalculatorPage() {
     );
   }, [cityQuery]);
 
-  const cityDatasets = useMemo(() => {
+  const otherCityDatasets = useMemo(() => {
     const list = getDatasetsByCity(watchedCity);
-    return list.length > 0 ? list : [DEFAULT_DATASET];
+    return list.length > 0 ? list : RAINFALL_DATASETS;
   }, [watchedCity]);
 
-  const selectedDataset = useMemo(
-    () =>
-      RAINFALL_DATASETS.find((d) => d.id === watchedDatasetId) ??
-      cityDatasets[0],
-    [watchedDatasetId, cityDatasets]
-  );
-
-  // Keep annual rainfall synced with selected dataset
-  useEffect(() => {
-    if (watchedMode === "dataset" && selectedDataset) {
-      setValue("annualRainfallMm", selectedDataset.annualRainfallMm);
-      setMonthlyInputs(selectedDataset.monthly.map((m) => m.rainfall_mm));
+  const selectedDataset: RainfallDataset = useMemo(() => {
+    if (regionMode === "karnataka") {
+      return ulbToRainfallDataset(selectedUlb);
     }
-  }, [watchedMode, selectedDataset, setValue]);
+    return (
+      RAINFALL_DATASETS.find((d) => d.id === watchedDatasetId) ??
+      otherCityDatasets[0]
+    );
+  }, [regionMode, selectedUlb, watchedDatasetId, otherCityDatasets]);
 
-  const handleSelectCity = (cityName: string) => {
+  const applyUlbSelection = (ulb: KarnatakaUlb) => {
+    const ds = ulbToRainfallDataset(ulb);
+    setSelectedDistrictCode(ulb.districtCode);
+    setSelectedUlbCode(ulb.lgdCode);
+    setValue("city", ulb.name);
+    setValue("state", "Karnataka");
+    setValue("latitude", ulb.latitude);
+    setValue("longitude", ulb.longitude);
+    setValue("datasetId", ds.id);
+    setValue("annualRainfallMm", ds.annualRainfallMm);
+    setMonthlyInputs(ds.monthly.map((m) => m.rainfall_mm));
+    setMapZoom(11);
+    setPickedFromMap(false);
+    setNearestInfo(null);
+  };
+
+  const handleSelectDistrict = (districtCode: string) => {
+    setSelectedDistrictCode(districtCode);
+    setUlbQuery("");
+    if (districtCode === "all") return;
+    const ulbs = KARNATAKA_ULBS.filter((u) => u.districtCode === districtCode);
+    if (ulbs.length > 0) {
+      applyUlbSelection(ulbs[0]);
+    } else {
+      const dist = getKarnatakaDistrictByCode(districtCode);
+      if (dist) {
+        setValue("latitude", dist.latitude);
+        setValue("longitude", dist.longitude);
+        setMapZoom(10);
+      }
+    }
+  };
+
+  const handleSelectUlb = (lgdCode: string) => {
+    const ulb = getKarnatakaUlbByCode(lgdCode);
+    if (ulb) applyUlbSelection(ulb);
+  };
+
+  const handleSelectOtherCity = (cityName: string) => {
     const loc = INDIAN_LOCATIONS.find((l) => l.city === cityName);
     if (!loc) return;
-
     setValue("city", loc.city);
     setValue("state", loc.state);
     setValue("latitude", loc.latitude);
@@ -171,7 +251,6 @@ export default function CalculatorPage() {
     setMapZoom(11);
     setPickedFromMap(false);
     setNearestInfo(null);
-
     const ds = getDatasetsByCity(loc.city)[0];
     if (ds) {
       setValue("datasetId", ds.id);
@@ -180,28 +259,70 @@ export default function CalculatorPage() {
     }
   };
 
-  const handleCitySearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (filteredLocations.length > 0) {
-        handleSelectCity(filteredLocations[0].city);
-      }
+  const handleSwitchRegion = (mode: "karnataka" | "other") => {
+    setRegionMode(mode);
+    if (mode === "karnataka") {
+      applyUlbSelection(selectedUlb);
+    } else {
+      handleSelectOtherCity("Mumbai");
     }
   };
 
   const handleMapSelect = (lat: number, lng: number) => {
+    if (regionMode === "karnataka") {
+      // Find nearest Karnataka district HQ using exact Haversine formula
+      let bestDist = KARNATAKA_DISTRICTS[0];
+      let bestKm = Infinity;
+      const toRad = (deg: number) => (deg * Math.PI) / 180;
+      for (const d of KARNATAKA_DISTRICTS) {
+        const dLat = toRad(d.latitude - lat);
+        const dLon = toRad(d.longitude - lng);
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos(toRad(lat)) * Math.cos(toRad(d.latitude)) * Math.sin(dLon / 2) ** 2;
+        const km = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        if (km < bestKm) {
+          bestKm = km;
+          bestDist = d;
+        }
+      }
+      const distUlb = KARNATAKA_ULBS.find((u) => u.districtCode === bestDist.districtCode);
+      setValue("latitude", lat);
+      setValue("longitude", lng);
+      setSelectedDistrictCode(bestDist.districtCode);
+      if (distUlb) {
+        setSelectedUlbCode(distUlb.lgdCode);
+        setValue("city", distUlb.name);
+        setValue("state", "Karnataka");
+        const ds = ulbToRainfallDataset(distUlb);
+        setValue("datasetId", ds.id);
+        if (watchedMode === "dataset") {
+          setValue("annualRainfallMm", ds.annualRainfallMm);
+          setMonthlyInputs(ds.monthly.map((m) => m.rainfall_mm));
+        }
+      }
+      setPickedFromMap(true);
+      setNearestInfo({
+        city: `${bestDist.name} district HQ`,
+        state: "Karnataka",
+        distanceKm: Math.round(bestKm * 10) / 10,
+      });
+      setMapZoom(bestKm < 30 ? 11 : 9);
+      return;
+    }
+
     const nearest = findNearestLocation(lat, lng);
     setValue("latitude", lat);
     setValue("longitude", lng);
     setValue("city", nearest.location.city);
     setValue("state", nearest.location.state);
-    setMapZoom(nearest.distanceKm < 25 ? 11 : 9);
     setPickedFromMap(true);
     setNearestInfo({
       city: nearest.location.city,
       state: nearest.location.state,
       distanceKm: nearest.distanceKm,
     });
+    setMapZoom(nearest.distanceKm < 25 ? 11 : 9);
     if (nearest.dataset) {
       setValue("datasetId", nearest.dataset.id);
       if (watchedMode === "dataset") {
@@ -252,9 +373,14 @@ export default function CalculatorPage() {
       rainfallSourceType = "user_entered";
     }
 
-    const locationName = pickedFromMap
-      ? `Near ${values.city}`
-      : values.city;
+    const locationName =
+      regionMode === "karnataka"
+        ? pickedFromMap
+          ? `${selectedUlb.name} area (${selectedUlb.districtName})`
+          : `${selectedUlb.name} (${CLASSIFICATION_SHORT[selectedUlb.classification] ?? selectedUlb.classification})`
+        : pickedFromMap
+          ? `Near ${values.city}`
+          : values.city;
 
     const payload = {
       locationName,
@@ -266,7 +392,7 @@ export default function CalculatorPage() {
       roofType: values.roofType,
       runoffCoefficient: Number(values.runoffCoefficient),
       rainfallInputMode: values.rainfallInputMode,
-      datasetId: values.rainfallInputMode === "dataset" ? values.datasetId : undefined,
+      datasetId: values.rainfallInputMode === "dataset" ? selectedDataset.id : undefined,
       rainfallYear,
       rainfallSource,
       rainfallSourceType,
@@ -354,6 +480,14 @@ export default function CalculatorPage() {
       ? Math.round(result.estimatedAnnualWaterLitres / result.input.dailyWaterDemandLitres)
       : null;
 
+  const storageRec = useMemo(() => {
+    if (!result) return null;
+    return recommendStorageSystem(
+      result.estimatedAnnualWaterLitres,
+      result.input.roofAreaM2
+    );
+  }, [result]);
+
   return (
     <AppShell>
       <PageHeader
@@ -362,69 +496,223 @@ export default function CalculatorPage() {
       />
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6" noValidate>
-        {/* Top Row: Step 1 Location & Map (Full Width Clean Split) */}
+        {/* Step 1 – Select Location */}
         <Card>
-          <div className="flex items-center gap-2.5 mb-5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#102B35] text-xs font-bold text-white">
-              1
-            </span>
-            <h2 className="text-lg font-semibold text-[#102B35]">Select Location</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#102B35] text-xs font-bold text-white">
+                1
+              </span>
+              <h2 className="text-lg font-semibold text-[#102B35]">Select Location</h2>
+            </div>
+
+            <div className="inline-grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#EEF4F3]">
+              <button
+                type="button"
+                onClick={() => handleSwitchRegion("karnataka")}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  regionMode === "karnataka"
+                    ? "bg-white text-[#102B35] shadow-sm"
+                    : "text-[#475569] hover:text-[#102B35]"
+                }`}
+              >
+                Karnataka ({KARNATAKA_METADATA.totalUlbs} ULBs)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchRegion("other")}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  regionMode === "other"
+                    ? "bg-white text-[#102B35] shadow-sm"
+                    : "text-[#475569] hover:text-[#102B35]"
+                }`}
+              >
+                Other Cities
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div className="lg:col-span-5 space-y-4">
-              <div>
-                <label
-                  htmlFor="city-search"
-                  className="block text-sm font-medium text-[#334155] mb-1.5"
-                >
-                  Search city
-                </label>
-                <div className="relative">
-                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-                  <input
-                    id="city-search"
-                    type="text"
-                    value={cityQuery}
-                    onChange={(e) => setCityQuery(e.target.value)}
-                    onKeyDown={handleCitySearchKeyDown}
-                    placeholder="Type Bengaluru, Mumbai, Kochi..."
-                    className="w-full rounded-xl border border-[#CBDAD7] bg-white pl-9 pr-3 py-2.5 text-sm focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
-                  />
-                </div>
-              </div>
+              {regionMode === "karnataka" ? (
+                <>
+                  {/* District Search + Select */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                    <div>
+                      <label
+                        htmlFor="ka-district-search"
+                        className="block text-sm font-medium text-[#334155] mb-1"
+                      >
+                        District ({KARNATAKA_DISTRICTS.length} districts)
+                      </label>
+                      <div className="relative mb-2">
+                        <Search
+                          className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                          aria-hidden="true"
+                        />
+                        <input
+                          id="ka-district-search"
+                          type="text"
+                          value={districtQuery}
+                          onChange={(e) => setDistrictQuery(e.target.value)}
+                          placeholder="Search district (e.g. Ramanagara)..."
+                          className="w-full rounded-xl border border-[#CBDAD7] bg-white pl-9 pr-3 py-2 text-sm focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                        />
+                      </div>
+                      <select
+                        aria-label="Select Karnataka district"
+                        value={selectedDistrictCode}
+                        onChange={(e) => handleSelectDistrict(e.target.value)}
+                        className="w-full rounded-xl border border-[#CBDAD7] bg-white px-3 py-2.5 text-sm font-medium text-[#102B35] focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                      >
+                        <option value="all">All 31 Karnataka Districts</option>
+                        {filteredDistricts.map((d) => (
+                          <option key={d.districtCode} value={d.districtCode}>
+                            {d.name}
+                            {d.alias ? ` (${d.alias})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-              <div>
-                <label
-                  htmlFor="city-select"
-                  className="block text-sm font-medium text-[#334155] mb-1.5"
-                >
-                  City
-                </label>
-                <select
-                  id="city-select"
-                  value={watchedCity}
-                  onChange={(e) => handleSelectCity(e.target.value)}
-                  className="w-full rounded-xl border border-[#CBDAD7] bg-white px-3 py-2.5 text-sm font-medium text-[#102B35] focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
-                >
-                  {filteredLocations.map((loc) => (
-                    <option key={loc.id} value={loc.city}>
-                      {loc.city}, {loc.state}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                    {/* City / Town ULB Search + Select */}
+                    <div>
+                      <label
+                        htmlFor="ka-ulb-search"
+                        className="block text-sm font-medium text-[#334155] mb-1"
+                      >
+                        City / Town ({filteredUlbs.length} shown of {KARNATAKA_ULBS.length})
+                      </label>
+                      <div className="relative mb-2">
+                        <Search
+                          className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                          aria-hidden="true"
+                        />
+                        <input
+                          id="ka-ulb-search"
+                          type="text"
+                          value={ulbQuery}
+                          onChange={(e) => setUlbQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (filteredUlbs.length > 0) {
+                                applyUlbSelection(filteredUlbs[0]);
+                              }
+                            }
+                          }}
+                          placeholder="Search any town, CMC, TMC, TP, LGD code..."
+                          className="w-full rounded-xl border border-[#CBDAD7] bg-white pl-9 pr-3 py-2 text-sm focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                        />
+                      </div>
+                      <select
+                        aria-label="Select Karnataka city or town"
+                        value={selectedUlbCode}
+                        onChange={(e) => handleSelectUlb(e.target.value)}
+                        className="w-full rounded-xl border border-[#CBDAD7] bg-white px-3 py-2.5 text-sm font-medium text-[#102B35] focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                      >
+                        {filteredUlbs.map((u) => (
+                          <option key={u.lgdCode} value={u.lgdCode}>
+                            {u.name} ({CLASSIFICATION_SHORT[u.classification] ?? u.classification}) — {u.districtName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label
+                      htmlFor="city-search"
+                      className="block text-sm font-medium text-[#334155] mb-1.5"
+                    >
+                      Search city
+                    </label>
+                    <div className="relative">
+                      <Search
+                        className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="city-search"
+                        type="text"
+                        value={cityQuery}
+                        onChange={(e) => setCityQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            if (filteredOtherCities.length > 0) {
+                              handleSelectOtherCity(filteredOtherCities[0].city);
+                            }
+                          }
+                        }}
+                        placeholder="Type Mumbai, Chennai, New Delhi..."
+                        className="w-full rounded-xl border border-[#CBDAD7] bg-white pl-9 pr-3 py-2.5 text-sm focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                      />
+                    </div>
+                  </div>
 
-              {/* Clean Selected Location Summary */}
+                  <div>
+                    <label
+                      htmlFor="city-select"
+                      className="block text-sm font-medium text-[#334155] mb-1.5"
+                    >
+                      City
+                    </label>
+                    <select
+                      id="city-select"
+                      value={watchedCity}
+                      onChange={(e) => handleSelectOtherCity(e.target.value)}
+                      className="w-full rounded-xl border border-[#CBDAD7] bg-white px-3 py-2.5 text-sm font-medium text-[#102B35] focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                    >
+                      {filteredOtherCities.map((loc) => (
+                        <option key={loc.id} value={loc.city}>
+                          {loc.city}, {loc.state}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+
+              {/* Selected Location Summary */}
               <div className="rounded-xl border border-[#DCE8E6] bg-[#F5F9F8] p-4 space-y-2 text-sm">
-                <div className="flex items-center gap-2 text-[#102B35] font-semibold">
-                  <MapPin className="h-4 w-4 text-[#0D9488] shrink-0" aria-hidden="true" />
-                  <span>
-                    {watchedCity}
-                    {watchedState ? `, ${watchedState}` : ""}
-                  </span>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <MapPin className="h-4 w-4 text-[#0D9488] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#102B35] leading-snug">
+                        {regionMode === "karnataka" ? selectedUlb.name : watchedCity}
+                      </p>
+                      <p className="text-xs text-[#475569]">
+                        {regionMode === "karnataka"
+                          ? `${selectedUlb.districtName}, Karnataka`
+                          : watchedState}
+                      </p>
+                    </div>
+                  </div>
+                  {regionMode === "karnataka" && (
+                    <Badge variant="teal" className="shrink-0">
+                      {CLASSIFICATION_SHORT[selectedUlb.classification] ??
+                        selectedUlb.classification}
+                    </Badge>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 gap-3 pt-1 text-xs text-[#475569]">
+
+                {regionMode === "karnataka" && (
+                  <p className="text-xs text-[#475569] flex items-center gap-1.5">
+                    <Building2 className="h-3.5 w-3.5 text-[#0D9488] shrink-0" aria-hidden="true" />
+                    <span>
+                      {selectedUlb.classification} • LGD Code{" "}
+                      <span className="font-mono font-semibold text-[#102B35]">
+                        {selectedUlb.lgdCode}
+                      </span>
+                    </span>
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-3 pt-1.5 border-t border-[#DCE8E6] text-xs text-[#475569]">
                   <div>
                     <span className="block text-[#64748B]">Latitude</span>
                     <span className="font-mono font-semibold text-[#102B35]">
@@ -438,33 +726,36 @@ export default function CalculatorPage() {
                     </span>
                   </div>
                 </div>
+
                 {nearestInfo && (
-                  <p className="pt-2 border-t border-[#DCE8E6] text-xs text-[#0F766E]">
-                    Nearest rainfall station:{" "}
-                    <strong>{nearestInfo.city}</strong> ({nearestInfo.distanceKm} km away)
+                  <p className="pt-1.5 border-t border-[#DCE8E6] text-xs text-[#0F766E]">
+                    Nearest reference: <strong>{nearestInfo.city}</strong> (
+                    {nearestInfo.distanceKm} km away)
                   </p>
                 )}
               </div>
-
-              <p className="text-xs text-[#64748B]">
-                Tip: Click anywhere on the map to move the pin.
-              </p>
             </div>
 
-            <div className="lg:col-span-7">
+            <div className="lg:col-span-7 space-y-2">
               <DynamicLocationMap
-                latitude={Number.isFinite(watchedLat) ? watchedLat : DEFAULT_CITY.latitude}
-                longitude={Number.isFinite(watchedLng) ? watchedLng : DEFAULT_CITY.longitude}
+                latitude={Number.isFinite(watchedLat) ? watchedLat : DEFAULT_ULB.latitude}
+                longitude={Number.isFinite(watchedLng) ? watchedLng : DEFAULT_ULB.longitude}
                 zoom={mapZoom}
                 onSelect={handleMapSelect}
-                label={pickedFromMap ? `Pin near ${watchedCity}` : watchedCity}
+                label={regionMode === "karnataka" ? selectedUlb.name : watchedCity}
                 sublabel={
                   nearestInfo
-                    ? `Nearest station: ${nearestInfo.city} (${nearestInfo.distanceKm} km)`
+                    ? `Nearest: ${nearestInfo.city} (${nearestInfo.distanceKm} km)`
                     : `${selectedDataset.annualRainfallMm} mm/yr ref.`
                 }
-                height={330}
+                height={360}
               />
+              <p className="text-xs text-[#64748B]">
+                Click anywhere on the map to move the pin. Looking for rural villages?{" "}
+                <Link href="/gis" className="font-semibold text-[#0D9488] hover:underline">
+                  Open the Karnataka Village GIS (30,775 villages) →
+                </Link>
+              </p>
             </div>
           </div>
         </Card>
@@ -607,7 +898,7 @@ export default function CalculatorPage() {
 
           {watchedMode === "dataset" && selectedDataset && (
             <div className="space-y-4">
-              {cityDatasets.length > 1 && (
+              {regionMode === "other" && otherCityDatasets.length > 1 && (
                 <div>
                   <label
                     htmlFor="dataset-select"
@@ -620,7 +911,7 @@ export default function CalculatorPage() {
                     {...register("datasetId")}
                     className="w-full sm:max-w-md rounded-xl border border-[#CBDAD7] bg-white px-3.5 py-2.5 text-sm focus:border-[#0D9488] focus:outline-none"
                   >
-                    {cityDatasets.map((d) => (
+                    {otherCityDatasets.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.city} ({d.year}) — {d.annualRainfallMm} mm —{" "}
                         {d.sourceType === "sample_demo"
@@ -634,7 +925,7 @@ export default function CalculatorPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-[#DCE8E6] bg-[#F5F9F8] p-4">
                 <div>
-                  <p className="text-xs text-[#64748B]">City</p>
+                  <p className="text-xs text-[#64748B]">City / Town</p>
                   <p className="font-semibold text-[#102B35] mt-0.5">
                     {selectedDataset.city}
                   </p>
@@ -865,9 +1156,8 @@ export default function CalculatorPage() {
             </div>
           </div>
 
-          {/* 4 Requested Result Cards */}
+          {/* 4 Result Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            {/* Card 1 – Estimated Rainwater */}
             <Card className="bg-[#102B35] text-white border-[#102B35]">
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-medium text-[#CCFBF1]/85">
@@ -883,7 +1173,6 @@ export default function CalculatorPage() {
               </p>
             </Card>
 
-            {/* Card 2 – Monthly Potential */}
             <Card>
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-medium text-[#475569]">
@@ -897,7 +1186,6 @@ export default function CalculatorPage() {
               <p className="mt-1.5 text-xs text-[#64748B]">Average per month</p>
             </Card>
 
-            {/* Card 3 – Annual Potential */}
             <Card>
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-medium text-[#475569]">
@@ -913,7 +1201,6 @@ export default function CalculatorPage() {
               </p>
             </Card>
 
-            {/* Card 4 – Water Usage */}
             <Card>
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-medium text-[#475569]">
@@ -931,6 +1218,39 @@ export default function CalculatorPage() {
               </p>
             </Card>
           </div>
+
+          {/* Recommended Storage System Card */}
+          {storageRec && (
+            <Card className="border-[#99F6E4] bg-[#E6FBF6]/50">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0D9488] text-white">
+                    <Container className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#0F766E]">
+                      Recommended Storage System
+                    </p>
+                    <h3 className="text-base font-bold text-[#102B35] mt-0.5">
+                      {storageRec.primarySystem} (~
+                      {formatLitres(storageRec.suggestedTankLitres)})
+                    </h3>
+                    <p className="text-xs text-[#475569] mt-1">
+                      Suggested size: <strong>{storageRec.suggestedDimensions}</strong> •{" "}
+                      {storageRec.secondaryOption}
+                    </p>
+                    <p className="text-xs text-[#475569] mt-1">{storageRec.reason}</p>
+                  </div>
+                </div>
+                <Link href="/storage" className="shrink-0">
+                  <Button variant="secondary" size="sm">
+                    Customize Size
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </Link>
+              </div>
+            </Card>
+          )}
 
           {/* Monthly Rainfall & Collection Chart */}
           {result.monthlyBreakdown.length === 12 ? (
@@ -1051,21 +1371,6 @@ export default function CalculatorPage() {
                 </p>
               </div>
             )}
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-            <Link href="/storage">
-              <Button variant="outline">
-                <Container className="h-4 w-4" aria-hidden="true" />
-                Size Storage Tank
-              </Button>
-            </Link>
-            <Link href="/dashboard">
-              <Button variant="ghost">
-                Open Dashboard
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </Link>
           </div>
         </section>
       )}

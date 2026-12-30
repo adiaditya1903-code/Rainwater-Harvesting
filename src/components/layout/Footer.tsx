@@ -24,6 +24,7 @@ export function Footer() {
             <ul className="space-y-2.5 text-sm">
               <li><Link href="/dashboard" className="text-slate-300 hover:text-white transition-colors">Dashboard</Link></li>
               <li><Link href="/calculator" className="text-slate-300 hover:text-white transition-colors">Rainwater Calculator</Link></li>
+              <li><Link href="/gis" className="text-slate-300 hover:text-white transition-colors">Karnataka Village GIS</Link></li>
               <li><Link href="/rainfall" className="text-slate-300 hover:text-white transition-colors">Rainfall Analysis</Link></li>
               <li><Link href="/storage" className="text-slate-300 hover:text-white transition-colors">Storage Sizing</Link></li>
               <li><Link href="/feasibility" className="text-slate-300 hover:text-white transition-colors">Feasibility Report</Link></li>
